@@ -1,0 +1,544 @@
+{
+  "name": "Local Business Lead Gen — Spijkenisse/Rotterdam",
+  "nodes": [
+
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "weeks", "weeksInterval": 1 }] }
+      },
+      "id": "trigger-schedule",
+      "name": "Weekly Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Search queries targeting old/small businesses in the area\nconst queries = [\n  { query: 'loodgieter Spijkenisse', type: 'plumber' },\n  { query: 'installatiebedrijf Spijkenisse', type: 'installer' },\n  { query: 'schildersbedrijf Rotterdam Spijkenisse', type: 'painter' },\n  { query: 'kapsalon Spijkenisse', type: 'hairdresser' },\n  { query: 'restaurant Spijkenisse', type: 'restaurant' },\n  { query: 'fysiotherapie Spijkenisse', type: 'physio' },\n  { query: 'autogarage Spijkenisse', type: 'garage' },\n  { query: 'tandarts Spijkenisse', type: 'dentist' },\n  { query: 'administratiekantoor Spijkenisse', type: 'accountant' },\n  { query: 'bloemenwinkel Spijkenisse', type: 'florist' },\n];\nreturn queries.map(q => ({ json: q }));"
+      },
+      "id": "build-queries",
+      "name": "Build Search Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+
+    {
+      "parameters": {
+        "url": "https://maps.googleapis.com/maps/api/place/textsearch/json",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "query", "value": "={{ $json.query }}" },
+            { "name": "region", "value": "nl" },
+            { "name": "language", "value": "nl" },
+            { "name": "key", "value": "={{ $env.GOOGLE_PLACES_API_KEY }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "google-places-search",
+      "name": "Google Places Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Flatten all results from the Places API response\nconst results = $json.results || [];\nconst businessType = $('Build Search Queries').item.json.type;\n\nreturn results\n  .filter(r => r.website) // only businesses that have a website listed\n  .map(r => ({\n    json: {\n      business_name: r.name,\n      website: r.website,\n      address: r.formatted_address,\n      place_id: r.place_id,\n      rating: r.rating || null,\n      user_ratings_total: r.user_ratings_total || 0,\n      business_type: businessType,\n      phone: r.formatted_phone_number || null,\n    }\n  }));"
+      },
+      "id": "flatten-results",
+      "name": "Flatten Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/pagespeedonline/v5/runPagespeed",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "url", "value": "={{ $json.website }}" },
+            { "name": "strategy", "value": "mobile" },
+            { "name": "category", "value": "performance" },
+            { "name": "category", "value": "accessibility" },
+            { "name": "key", "value": "={{ $env.GOOGLE_PLACES_API_KEY }}" }
+          ]
+        },
+        "options": { "timeout": 30000 }
+      },
+      "id": "pagespeed",
+      "name": "PageSpeed Insights",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 200],
+      "continueOnFail": true
+    },
+
+    {
+      "parameters": {
+        "url": "https://api.wappalyzer.com/v2/lookup/",
+        "sendQuery": true,
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "free" }
+          ]
+        },
+        "queryParameters": {
+          "parameters": [
+            { "name": "urls[]", "value": "={{ $json.website }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "wappalyzer",
+      "name": "Detect Tech Stack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 400],
+      "continueOnFail": true
+    },
+
+    {
+      "parameters": {
+        "url": "https://api.screenshotone.com/take",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "access_key", "value": "={{ $env.SCREENSHOTONE_API_KEY }}" },
+            { "name": "url", "value": "={{ $('Flatten Results').item.json.website }}" },
+            { "name": "viewport_width", "value": "1280" },
+            { "name": "viewport_height", "value": "900" },
+            { "name": "device_scale_factor", "value": "1" },
+            { "name": "format", "value": "jpg" },
+            { "name": "image_quality", "value": "80" },
+            { "name": "timeout", "value": "20" },
+            { "name": "block_ads", "value": "true" },
+            { "name": "block_cookie_banners", "value": "true" }
+          ]
+        },
+        "options": { "timeout": 30000, "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "screenshot-original",
+      "name": "Screenshot Original Site",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 600],
+      "continueOnFail": true
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Merge PageSpeed, Wappalyzer and business data, compute a lead score\nconst business = $('Flatten Results').item.json;\n\n// PageSpeed scores (0-100, lower is worse)\nconst ps = $('PageSpeed Insights').item.json;\nconst perfScore = ps?.lighthouseResult?.categories?.performance?.score\n  ? Math.round(ps.lighthouseResult.categories.performance.score * 100)\n  : null;\nconst a11yScore = ps?.lighthouseResult?.categories?.accessibility?.score\n  ? Math.round(ps.lighthouseResult.categories.accessibility.score * 100)\n  : null;\n\n// Tech stack detection\nconst techRaw = $('Detect Tech Stack').item.json;\nconst techs = [];\nif (Array.isArray(techRaw)) {\n  techRaw.forEach(entry => {\n    if (entry.technologies) {\n      entry.technologies.forEach(t => techs.push(t.name));\n    }\n  });\n}\n\n// Old / budget CMS detection — these are strong buying signals\nconst oldTech = [\n  'WordPress', 'Joomla', 'Drupal', 'Wix', 'Weebly',\n  'Flash', 'jQuery', 'Bootstrap 3', 'PHP 5'\n];\nconst hasOldTech = techs.some(t => oldTech.includes(t));\nconst isWordpress = techs.includes('WordPress');\n\n// ── Score calculation (0-100, higher = better lead) ──────────────────────────\nlet score = 0;\n\n// Low performance = more potential improvement to offer\nif (perfScore !== null) {\n  if (perfScore < 30) score += 35;\n  else if (perfScore < 50) score += 25;\n  else if (perfScore < 70) score += 10;\n}\n\n// Old tech stack\nif (hasOldTech) score += 20;\nif (isWordpress) score += 10; // common, easy to pitch migration\n\n// Small businesses (few reviews = less likely to already have agency)\nif (business.user_ratings_total < 50) score += 15;\nelse if (business.user_ratings_total < 200) score += 8;\n\n// Has a phone number (easier to follow up)\nif (business.phone) score += 5;\n\n// Bonus for accessibility issues\nif (a11yScore !== null && a11yScore < 70) score += 10;\n\nreturn [{\n  json: {\n    ...business,\n    perf_score: perfScore,\n    a11y_score: a11yScore,\n    tech_stack: techs.join(', ') || 'Unknown',\n    has_old_tech: hasOldTech,\n    lead_score: Math.min(score, 100),\n    screenshot_data: $('Screenshot Original Site').item.binary ?? null,\n    analysis_date: new Date().toISOString().split('T')[0],\n  }\n}];"
+      },
+      "id": "compute-score",
+      "name": "Compute Lead Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "score-threshold",
+              "leftValue": "={{ $json.lead_score }}",
+              "rightValue": 40,
+              "operator": { "type": "number", "operation": "gte" }
+            }
+          ]
+        }
+      },
+      "id": "filter-hot-leads",
+      "name": "Filter: Score ≥ 40",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Check if this domain was already processed (simple dedup via Airtable)\n// This node passes through — dedup logic is in the Airtable check below\nreturn [{ json: $json }];"
+      },
+      "id": "dedup-check",
+      "name": "Prepare for Dedup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+
+    {
+      "parameters": {
+        "operation": "search",
+        "application": "={{ $env.AIRTABLE_BASE_ID }}",
+        "table": "Leads",
+        "filterByFormula": "={Website}='{{ $json.website }}'",
+        "options": { "fields": ["Website", "Status"] }
+      },
+      "id": "airtable-dedup",
+      "name": "Airtable: Check Duplicate",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [2000, 300],
+      "continueOnFail": true
+    },
+
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "not-exists",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "isEmpty" }
+            }
+          ]
+        }
+      },
+      "id": "filter-new-only",
+      "name": "Filter: New Leads Only",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2220, 300]
+    },
+
+    {
+      "parameters": {
+        "model": "claude-opus-4-5-20251101",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "You are a web design consultant. Analyse this business and their website data, then write a concise, honest assessment.\n\nBusiness: {{ $('Flatten Results').item.json.business_name }}\nType: {{ $('Flatten Results').item.json.business_type }}\nWebsite: {{ $('Flatten Results').item.json.website }}\nTech Stack: {{ $json.tech_stack }}\nMobile Performance Score: {{ $json.perf_score }}/100 (Google PageSpeed)\nAccessibility Score: {{ $json.a11y_score }}/100\nGoogle Rating: {{ $json.rating }} ({{ $json.user_ratings_total }} reviews)\n\nProvide a JSON response (no markdown, raw JSON only) with these fields:\n- summary: 2 sentences max, what's wrong with their current site\n- main_issues: array of 3 specific issues (e.g. 'slow mobile load time', 'no clear call-to-action', 'outdated design')\n- opportunity: 1 sentence on what a modern site could do for their business\n- estimated_cms: your best guess at their CMS/platform\n- contact_email_guess: if the domain is e.g. janssen-loodgieter.nl, guess info@janssen-loodgieter.nl — otherwise null\n- recommended_approach: one of: 'full_redesign', 'modernise_existing', 'performance_fix_only'"
+            }
+          ]
+        },
+        "options": { "maxTokens": 600, "temperature": 0.3 }
+      },
+      "id": "claude-analyse",
+      "name": "Claude: Analyse Website",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [2440, 200]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude's JSON analysis\nconst raw = $('Claude: Analyse Website').item.json.content?.[0]?.text || '{}';\nlet analysis;\ntry {\n  analysis = JSON.parse(raw);\n} catch(e) {\n  // Fallback if Claude added markdown fences\n  const match = raw.match(/```json\\n([\\s\\S]*?)\\n```/);\n  analysis = match ? JSON.parse(match[1]) : {};\n}\n\nreturn [{\n  json: {\n    ...$('Compute Lead Score').item.json,\n    analysis_summary: analysis.summary || '',\n    main_issues: (analysis.main_issues || []).join(' | '),\n    opportunity: analysis.opportunity || '',\n    estimated_cms: analysis.estimated_cms || '',\n    contact_email_guess: analysis.contact_email_guess || '',\n    recommended_approach: analysis.recommended_approach || '',\n  }\n}];"
+      },
+      "id": "parse-analysis",
+      "name": "Parse Claude Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2660, 200]
+    },
+
+    {
+      "parameters": {
+        "model": "claude-opus-4-5-20251101",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "You are an expert web designer. Generate a complete, modern, single-page HTML mockup for a redesigned hero section for this business.\n\nBusiness: {{ $json.business_name }}\nType: {{ $json.business_type }}\nLocation: {{ $json.address }}\nExisting site: {{ $json.website }}\nMain issues to fix: {{ $json.main_issues }}\n\nRequirements:\n- Full HTML document, self-contained, no external dependencies\n- Modern sans-serif fonts via Google Fonts (Inter or Plus Jakarta Sans)\n- Clean hero section with: nav, headline, subheadline, CTA button, and a simple CSS illustration or pattern background\n- Use a professional color palette that fits the business type (e.g. plumber = blues, restaurant = warm tones)\n- Mobile responsive with a single media query\n- Include a fake 'Services' section below with 3 cards using flexbox\n- Footer with address and phone placeholder\n- The design must look polished — use generous whitespace, clear hierarchy, subtle shadows\n- DO NOT use placeholder images, use CSS shapes/gradients/patterns instead\n- Output ONLY the complete HTML, no explanation, no markdown fences"
+            }
+          ]
+        },
+        "options": { "maxTokens": 3000, "temperature": 0.4 }
+      },
+      "id": "claude-mockup",
+      "name": "Claude: Generate HTML Mockup",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [2880, 300]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// Extract HTML from Claude's response\nconst raw = $('Claude: Generate HTML Mockup').item.json.content?.[0]?.text || '';\n// Strip any accidental markdown fences\nconst html = raw.replace(/^```html\\n?/i, '').replace(/\\n?```$/i, '').trim();\n\nreturn [{\n  json: {\n    ...$('Parse Claude Analysis').item.json,\n    mockup_html: html,\n  }\n}];"
+      },
+      "id": "extract-html",
+      "name": "Extract Mockup HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3100, 300]
+    },
+
+    {
+      "parameters": {
+        "url": "http://browserless:3000/screenshot",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer browserless_local_token" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"html\": {{ JSON.stringify($json.mockup_html) }},\n  \"options\": {\n    \"fullPage\": true,\n    \"type\": \"jpeg\",\n    \"quality\": 85\n  },\n  \"viewport\": {\n    \"width\": 1280,\n    \"height\": 900\n  }\n}",
+        "options": {
+          "timeout": 30000,
+          "response": { "response": { "responseFormat": "file" } }
+        }
+      },
+      "id": "screenshot-mockup",
+      "name": "Screenshot Mockup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3320, 300],
+      "continueOnFail": true
+    },
+
+    {
+      "parameters": {
+        "model": "claude-opus-4-5-20251101",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "Write a short, friendly cold email in Dutch from a web developer to a local business owner.\n\nBusiness: {{ $json.business_name }}\nType: {{ $json.business_type }}\nWebsite: {{ $json.website }}\nMain issues identified: {{ $json.main_issues }}\nOpportunity: {{ $json.opportunity }}\nRecommended approach: {{ $json.recommended_approach }}\n\nTone: personal, not salesy, genuinely helpful. Mention you noticed their site specifically.\nLength: 120-160 words. No corporate speak.\nDo NOT promise specific prices.\nEnd with a simple question like 'Zou u het leuk vinden om dit even te bespreken?'\n\nReturn only the email body text, no subject line, no HTML, no markdown."
+            }
+          ]
+        },
+        "options": { "maxTokens": 400, "temperature": 0.7 }
+      },
+      "id": "claude-email",
+      "name": "Claude: Write Outreach Email",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [3540, 200]
+    },
+
+    {
+      "parameters": {
+        "jsCode": "const emailBody = $('Claude: Write Outreach Email').item.json.content?.[0]?.text || '';\nconst business = $json.business_name;\nconst website = $json.website;\n\nreturn [{\n  json: {\n    ...$json,\n    email_body: emailBody,\n    email_subject: `Uw website ${new URL(website).hostname} — gratis redesign preview`,\n    to_email: $json.contact_email_guess || null,\n    ready_to_send: !!$json.contact_email_guess,\n  }\n}];"
+      },
+      "id": "prepare-email",
+      "name": "Prepare Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3760, 200]
+    },
+
+    {
+      "parameters": {
+        "operation": "create",
+        "application": "={{ $env.AIRTABLE_BASE_ID }}",
+        "table": "Leads",
+        "fields": {
+          "fieldMappings": [
+            { "fieldId": "Business Name", "fieldValue": "={{ $json.business_name }}" },
+            { "fieldId": "Website", "fieldValue": "={{ $json.website }}" },
+            { "fieldId": "Lead Score", "fieldValue": "={{ $json.lead_score }}" },
+            { "fieldId": "Tech Stack", "fieldValue": "={{ $json.tech_stack }}" },
+            { "fieldId": "PageSpeed Score", "fieldValue": "={{ $json.perf_score }}" },
+            { "fieldId": "Business Type", "fieldValue": "={{ $json.business_type }}" },
+            { "fieldId": "Analysis Summary", "fieldValue": "={{ $json.analysis_summary }}" },
+            { "fieldId": "Main Issues", "fieldValue": "={{ $json.main_issues }}" },
+            { "fieldId": "Opportunity", "fieldValue": "={{ $json.opportunity }}" },
+            { "fieldId": "Recommended Approach", "fieldValue": "={{ $json.recommended_approach }}" },
+            { "fieldId": "Contact Email", "fieldValue": "={{ $json.contact_email_guess }}" },
+            { "fieldId": "Email Subject", "fieldValue": "={{ $json.email_subject }}" },
+            { "fieldId": "Email Body", "fieldValue": "={{ $json.email_body }}" },
+            { "fieldId": "Address", "fieldValue": "={{ $json.address }}" },
+            { "fieldId": "Google Rating", "fieldValue": "={{ $json.rating }}" },
+            { "fieldId": "Status", "fieldValue": "New" },
+            { "fieldId": "Analysis Date", "fieldValue": "={{ $json.analysis_date }}" }
+          ]
+        }
+      },
+      "id": "airtable-save",
+      "name": "Airtable: Save Lead",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [3980, 300]
+    },
+
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ready_to_send }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ]
+        }
+      },
+      "id": "filter-has-email",
+      "name": "Filter: Has Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [4200, 300]
+    },
+
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "Bearer {{ $env.RESEND_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"from\": \"Jouw Naam <jij@jouwdomein.nl>\",\n  \"to\": [\"{{ $json.to_email }}\"],\n  \"subject\": \"{{ $json.email_subject }}\",\n  \"text\": \"{{ $json.email_body }}\"\n}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Email via Resend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [4420, 200],
+      "continueOnFail": true
+    },
+
+    {
+      "parameters": {
+        "operation": "update",
+        "application": "={{ $env.AIRTABLE_BASE_ID }}",
+        "table": "Leads",
+        "id": "={{ $('Airtable: Save Lead').item.json.id }}",
+        "fields": {
+          "fieldMappings": [
+            { "fieldId": "Status", "fieldValue": "Email Sent" }
+          ]
+        }
+      },
+      "id": "airtable-update-sent",
+      "name": "Airtable: Mark Email Sent",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [4640, 200]
+    },
+
+    {
+      "parameters": {
+        "operation": "update",
+        "application": "={{ $env.AIRTABLE_BASE_ID }}",
+        "table": "Leads",
+        "id": "={{ $('Airtable: Save Lead').item.json.id }}",
+        "fields": {
+          "fieldMappings": [
+            { "fieldId": "Status", "fieldValue": "No Email — Manual Review" }
+          ]
+        }
+      },
+      "id": "airtable-update-manual",
+      "name": "Airtable: Flag Manual Review",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [4640, 420]
+    }
+
+  ],
+
+  "connections": {
+    "Weekly Trigger": {
+      "main": [[{ "node": "Build Search Queries", "type": "main", "index": 0 }]]
+    },
+    "Build Search Queries": {
+      "main": [[{ "node": "Google Places Search", "type": "main", "index": 0 }]]
+    },
+    "Google Places Search": {
+      "main": [[{ "node": "Flatten Results", "type": "main", "index": 0 }]]
+    },
+    "Flatten Results": {
+      "main": [[
+        { "node": "PageSpeed Insights", "type": "main", "index": 0 },
+        { "node": "Detect Tech Stack", "type": "main", "index": 0 },
+        { "node": "Screenshot Original Site", "type": "main", "index": 0 }
+      ]]
+    },
+    "PageSpeed Insights": {
+      "main": [[{ "node": "Compute Lead Score", "type": "main", "index": 0 }]]
+    },
+    "Detect Tech Stack": {
+      "main": [[{ "node": "Compute Lead Score", "type": "main", "index": 0 }]]
+    },
+    "Screenshot Original Site": {
+      "main": [[{ "node": "Compute Lead Score", "type": "main", "index": 0 }]]
+    },
+    "Compute Lead Score": {
+      "main": [[{ "node": "Filter: Score ≥ 40", "type": "main", "index": 0 }]]
+    },
+    "Filter: Score ≥ 40": {
+      "main": [
+        [{ "node": "Prepare for Dedup", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Prepare for Dedup": {
+      "main": [[{ "node": "Airtable: Check Duplicate", "type": "main", "index": 0 }]]
+    },
+    "Airtable: Check Duplicate": {
+      "main": [[{ "node": "Filter: New Leads Only", "type": "main", "index": 0 }]]
+    },
+    "Filter: New Leads Only": {
+      "main": [
+        [{ "node": "Claude: Analyse Website", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Claude: Analyse Website": {
+      "main": [[{ "node": "Parse Claude Analysis", "type": "main", "index": 0 }]]
+    },
+    "Parse Claude Analysis": {
+      "main": [[{ "node": "Claude: Generate HTML Mockup", "type": "main", "index": 0 }]]
+    },
+    "Claude: Generate HTML Mockup": {
+      "main": [[{ "node": "Extract Mockup HTML", "type": "main", "index": 0 }]]
+    },
+    "Extract Mockup HTML": {
+      "main": [[{ "node": "Screenshot Mockup", "type": "main", "index": 0 }]]
+    },
+    "Screenshot Mockup": {
+      "main": [[{ "node": "Claude: Write Outreach Email", "type": "main", "index": 0 }]]
+    },
+    "Claude: Write Outreach Email": {
+      "main": [[{ "node": "Prepare Email", "type": "main", "index": 0 }]]
+    },
+    "Prepare Email": {
+      "main": [[{ "node": "Airtable: Save Lead", "type": "main", "index": 0 }]]
+    },
+    "Airtable: Save Lead": {
+      "main": [[{ "node": "Filter: Has Email?", "type": "main", "index": 0 }]]
+    },
+    "Filter: Has Email?": {
+      "main": [
+        [{ "node": "Send Email via Resend", "type": "main", "index": 0 }],
+        [{ "node": "Airtable: Flag Manual Review", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Email via Resend": {
+      "main": [[{ "node": "Airtable: Mark Email Sent", "type": "main", "index": 0 }]]
+    }
+  },
+
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+
+  "staticData": null,
+  "tags": ["lead-gen", "local-business", "outreach"],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "versionId": "1"
+}
